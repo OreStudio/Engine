@@ -1,7 +1,7 @@
 name: Package ORE for ORE Studio
 
-# Builds the regular and intraday ORE engines on every platform the ORE
-# Studio compute grid supports, packages each one with Tools/Packaging,
+# Builds the regular and intraday ORE engines for x64 Linux, macOS and
+# Windows, packages each one with Tools/Packaging,
 # self-tests the extracted package against Examples/Academy/TA002_IR_Swap,
 # and publishes everything as one GitHub release of this repository.
 #
@@ -31,13 +31,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [x64-linux, arm64-osx, x64-osx]
+        platform: [x64-linux, x64-osx]
         flavour: [regular, intraday]
         include:
           - platform: x64-linux
             runner: ubuntu-24.04
-          - platform: arm64-osx
-            runner: macos-15
           - platform: x64-osx
             runner: macos-15-intel
     steps:
