@@ -1,0 +1,217 @@
+name: Package ORE for ORE Studio
+
+# Builds the regular and intraday ORE engines on every platform the ORE
+# Studio compute grid supports, packages each one with Tools/Packaging,
+# self-tests the extracted package against Examples/Academy/TA002_IR_Swap,
+# and publishes everything as one GitHub release of this repository.
+#
+# This workflow lives on the fork's default branch, orestudio/packaging. The
+# engine source is checked out at the refs below, never from this branch, so
+# master stays a fast-forward mirror of OpenSourceRisk/Engine.
+#
+# For a new ORE release: sync master, rebase the intraday branch, tag it
+# v<version>-intraday, then update the three values below.
+
+on:
+  workflow_dispatch:
+
+env:
+  ORE_VERSION: 1.8.18.0
+  REGULAR_REF: v1.8.18.0
+  INTRADAY_REF: v1.8.18.0-intraday
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: ${{ matrix.platform }} ${{ matrix.flavour }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64-linux, arm64-osx, x64-osx]
+        flavour: [regular, intraday]
+        include:
+          - platform: x64-linux
+            runner: ubuntu-24.04
+          - platform: arm64-osx
+            runner: macos-15
+          - platform: x64-osx
+            runner: macos-15-intel
+    steps:
+      - name: Check out the packaging tools
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Check out the engine source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.flavour == 'intraday' && env.INTRADAY_REF || env.REGULAR_REF }}
+          submodules: recursive
+          path: engine
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang ninja-build patchelf libboost-all-dev zlib1g-dev
+          echo "CXX=clang++" >> "$GITHUB_ENV"
+          echo "CC=clang" >> "$GITHUB_ENV"
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install boost ninja
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.platform }}-${{ matrix.flavour }}-${{ env.ORE_VERSION }}
+          max-size: 2G
+
+      - name: Configure
+        run: |
+          cmake -S engine -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DQL_HIGH_RESOLUTION_DATE=${{ matrix.flavour == 'intraday' && 'ON' || 'OFF' }} \
+            -DORE_BUILD_APP=ON \
+            -DORE_BUILD_TESTS=OFF \
+            -DORE_BUILD_EXAMPLES=OFF \
+            -DORE_BUILD_DOC=OFF \
+            -DORE_BUILD_SWIG=OFF \
+            -DORE_PYTHON_INTEGRATION=OFF \
+            -DQL_BUILD_EXAMPLES=OFF \
+            -DQL_BUILD_TEST_SUITE=OFF \
+            -DQL_BUILD_BENCHMARK=OFF \
+            -DQL_ENABLE_SESSIONS=ON
+
+      - name: Build
+        run: cmake --build build --target ore
+
+      - name: Package and self-test
+        run: |
+          version="$ORE_VERSION"
+          [[ "${{ matrix.flavour }}" == intraday ]] && version="$ORE_VERSION-intraday"
+          packaging/Tools/Packaging/package_ore.sh build --version "$version" --out-dir out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.platform }}-${{ matrix.flavour }}
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    name: x64-windows ${{ matrix.flavour }}
+    runs-on: windows-2022
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        flavour: [regular, intraday]
+    env:
+      VCPKG_COMMIT: 2f8bf7a5bad48aaef99d80b221fca712f016ab8f
+      VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}\vcpkg-cache,readwrite'
+    steps:
+      - name: Check out the packaging tools
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Check out the engine source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.flavour == 'intraday' && env.INTRADAY_REF || env.REGULAR_REF }}
+          submodules: recursive
+          path: engine
+
+      - name: Check out vcpkg
+        uses: actions/checkout@v7
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ env.VCPKG_COMMIT }}
+          fetch-depth: 0
+          path: vcpkg
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - uses: actions/cache@v6
+        with:
+          path: vcpkg-cache
+          key: vcpkg-windows-2022-${{ env.VCPKG_COMMIT }}-${{ hashFiles('packaging/Tools/Packaging/windows/vcpkg.json', 'packaging/Tools/Packaging/windows/overlays/**') }}
+
+      - name: Bootstrap vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
+
+      - name: Check packaging failure paths
+        shell: pwsh
+        run: python -m unittest discover -s packaging/Tools/Packaging/windows/tests -v
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $intraday = '${{ matrix.flavour }}' -eq 'intraday'
+          ./packaging/Tools/Packaging/build_ore_windows.ps1 -SourceDir engine -BuildDir build -VcpkgRoot vcpkg -Jobs 2 -HighResolutionDate:$intraday
+
+      - name: Package and self-test
+        shell: pwsh
+        run: |
+          $version = if ('${{ matrix.flavour }}' -eq 'intraday') { "$env:ORE_VERSION-intraday" } else { $env:ORE_VERSION }
+          ./packaging/Tools/Packaging/package_ore_windows.ps1 -BuildDir build -Version $version -OutDir out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-x64-windows-${{ matrix.flavour }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: [unix, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the packaging tools
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Check out the engine history
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.INTRADAY_REF }}
+          fetch-depth: 0
+          path: engine
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: out
+          merge-multiple: true
+
+      - name: Write release notes and checksums
+        run: |
+          packaging/Tools/Packaging/release_notes.sh engine "$ORE_VERSION" "$REGULAR_REF" "$INTRADAY_REF" out
+          (cd out && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ore-packages-$ORE_VERSION"
+          assets=(out/*.tar.gz out/*.provenance.json out/*.diff-report.txt out/*.release-note.txt out/SHA256SUMS)
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file out/release-notes.md
+            gh release upload "$tag" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "ORE $ORE_VERSION packages" --notes-file out/release-notes.md
+          fi

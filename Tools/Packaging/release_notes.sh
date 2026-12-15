@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#
+# Write the release notes for one set of ORE packages.
+#
+# Usage:
+#   Tools/Packaging/release_notes.sh <engine-checkout> <version> <regular-ref> <intraday-ref> <out-dir>
+#
+# The engine checkout must have both refs. Writes, in <out-dir>:
+#   ore-<version>.release-note.txt           upstream's News.txt section for
+#                                            the release at <regular-ref>
+#   ore-<version>-intraday.release-note.txt  the same, followed by the commits
+#                                            the intraday ref adds on top
+#   release-notes.md                         both, for the GitHub release body
+#
+# The .release-note.txt files are what goes into ORE Studio's
+# ores_compute_app_versions_tbl.release_note for each app version.
+#
+set -euo pipefail
+
+[[ $# -eq 5 ]] || { sed -n '3,/^set -euo/p' "$0" | sed '$d;s/^# \{0,1\}//' >&2; exit 1; }
+ENGINE="$1" VERSION="$2" REGULAR_REF="$3" INTRADAY_REF="$4" OUT_DIR="$5"
+mkdir -p "${OUT_DIR}"
+
+# News.txt puts the newest release first; its section runs up to the next
+# "Changes for the ..." heading.
+news="$(git -C "${ENGINE}" show "${REGULAR_REF}:News.txt" \
+    | awk '/^Changes for the /{n++} n==1' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
+[[ -n "${news}" ]] || { echo "ERROR: no release section in News.txt at ${REGULAR_REF}" >&2; exit 1; }
+
+intraday_commits="$(git -C "${ENGINE}" log --reverse --no-merges --format='- %s' "${REGULAR_REF}..${INTRADAY_REF}")"
+[[ -n "${intraday_commits}" ]] || { echo "ERROR: ${INTRADAY_REF} adds no commits to ${REGULAR_REF}" >&2; exit 1; }
+
+regular_note="${OUT_DIR}/ore-${VERSION}.release-note.txt"
+intraday_note="${OUT_DIR}/ore-${VERSION}-intraday.release-note.txt"
+
+{
+    echo "ORE ${VERSION}: upstream OpenSourceRisk/Engine ${REGULAR_REF} ($(git -C "${ENGINE}" rev-parse --short "${REGULAR_REF}^{commit}"))."
+    echo ""
+    echo "${news}"
+} > "${regular_note}"
+
+{
+    echo "ORE ${VERSION}-intraday: ${INTRADAY_REF} ($(git -C "${ENGINE}" rev-parse --short "${INTRADAY_REF}^{commit}")),"
+    echo "built with QL_HIGH_RESOLUTION_DATE=ON. Dates carry a time of day, so options"
+    echo "expiring on the valuation date price and give sensitivities up to their cut."
+    echo "Takes the same trade XML as the regular engine."
+    echo ""
+    echo "Changes on top of ${REGULAR_REF}:"
+    echo "${intraday_commits}"
+    echo ""
+    echo "${news}"
+} > "${intraday_note}"
+
+{
+    echo "ORE engine packages for the ORE Studio compute grid."
+    echo ""
+    echo "| Flavour | Engine source | Packages |"
+    echo "|---|---|---|"
+    echo "| regular | \`${REGULAR_REF}\` | \`ore-${VERSION}-<platform>.tar.gz\` |"
+    echo "| intraday | \`${INTRADAY_REF}\` | \`ore-${VERSION}-intraday-<platform>.tar.gz\` |"
+    echo ""
+    echo "Each package comes with a \`.provenance.json\` (commit, compiler, Boost, file hashes) and a"
+    echo "\`.diff-report.txt\` (self-test against Examples/Academy/TA002_IR_Swap). Checksums are in \`SHA256SUMS\`."
+    echo ""
+    echo "## Intraday changes on top of ${REGULAR_REF}"
+    echo ""
+    echo "${intraday_commits}"
+    echo ""
+    echo "## Upstream release notes (News.txt)"
+    echo ""
+    echo '```'
+    echo "${news}"
+    echo '```'
+} > "${OUT_DIR}/release-notes.md"
+
+echo "Wrote ${regular_note}, ${intraday_note} and ${OUT_DIR}/release-notes.md"
