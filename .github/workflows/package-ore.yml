@@ -19,6 +19,7 @@ env:
   ORE_VERSION: 1.8.18.0
   REGULAR_REF: v1.8.18.0
   INTRADAY_REF: v1.8.18.0-intraday
+  BOOST_VERSION: 1.86.0
 
 permissions:
   contents: read
@@ -59,21 +60,58 @@ jobs:
           echo "CXX=clang++" >> "$GITHUB_ENV"
           echo "CC=clang" >> "$GITHUB_ENV"
 
+      # Homebrew has no bottles for Intel macOS, so brew would build Boost
+      # and its whole dependency tree from source. Build only the Boost
+      # libraries ORE links, once, and cache them.
+      - name: Cache Boost (macOS)
+        if: runner.os == 'macOS'
+        id: boost-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/boost
+          key: boost-${{ env.BOOST_VERSION }}-${{ matrix.runner }}-v1
+
+      - name: Build Boost (macOS)
+        if: runner.os == 'macOS' && steps.boost-cache.outputs.cache-hit != 'true'
+        run: |
+          v="${BOOST_VERSION//./_}"
+          curl -fsSL "https://archives.boost.io/release/${BOOST_VERSION}/source/boost_${v}.tar.gz" | tar xz
+          cd "boost_${v}"
+          ./bootstrap.sh
+          ./b2 -j"$(sysctl -n hw.ncpu)" --prefix="$HOME/boost" variant=release link=shared threading=multi \
+            -sNO_LZMA=1 -sNO_ZSTD=1 \
+            --with-filesystem --with-serialization --with-timer --with-log --with-iostreams \
+            --with-thread --with-program_options --with-stacktrace --with-date_time \
+            --with-regex --with-chrono --with-atomic --with-system install
+          # b2 gives the dylibs bare install names; make them @rpath so the
+          # packaging script can resolve and rewrite them
+          cd "$HOME/boost/lib"
+          for lib in libboost_*.dylib; do
+            [[ -L "$lib" ]] && continue
+            install_name_tool -id "@rpath/$lib" "$lib"
+            for dep in $(otool -L "$lib" | tail -n +2 | awk '{print $1}' | grep '^libboost_'); do
+              install_name_tool -change "$dep" "@rpath/$dep" "$lib"
+            done
+          done
+
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install boost ninja
+        run: |
+          pip3 install --break-system-packages ninja
+          echo "Boost_ROOT=$HOME/boost" >> "$GITHUB_ENV"
 
-      - name: Set up ccache
+      - name: Set up compiler cache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.platform }}-${{ matrix.flavour }}-${{ env.ORE_VERSION }}
           max-size: 2G
+          variant: ${{ runner.os == 'macOS' && 'sccache' || 'ccache' }}
 
       - name: Configure
         run: |
           cmake -S engine -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=${{ runner.os == 'macOS' && 'sccache' || 'ccache' }} \
             -DQL_HIGH_RESOLUTION_DATE=${{ matrix.flavour == 'intraday' && 'ON' || 'OFF' }} \
             -DORE_BUILD_APP=ON \
             -DORE_BUILD_TESTS=OFF \
