@@ -56,6 +56,8 @@ jobs:
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
+          # the image's Microsoft repository is not needed and has broken apt-get update
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y clang ninja-build patchelf libboost-all-dev zlib1g-dev
           echo "CXX=clang++" >> "$GITHUB_ENV"
