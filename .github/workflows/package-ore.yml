@@ -20,6 +20,7 @@ env:
   REGULAR_REF: v1.8.18.0
   INTRADAY_REF: v1.8.18.0-intraday
   BOOST_VERSION: 1.86.0
+  SCCACHE_VERSION: v0.21.0
 
 permissions:
   contents: read
@@ -63,10 +64,10 @@ jobs:
       # Homebrew has no bottles for Intel macOS, so brew would build Boost
       # and its whole dependency tree from source. Build only the Boost
       # libraries ORE links, once, and cache them.
-      - name: Cache Boost (macOS)
+      - name: Restore Boost (macOS)
         if: runner.os == 'macOS'
         id: boost-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/boost
           key: boost-${{ env.BOOST_VERSION }}-${{ matrix.runner }}-v1
@@ -94,18 +95,49 @@ jobs:
             done
           done
 
+      # saved straight away so a later timeout does not lose it
+      - name: Save Boost (macOS)
+        if: runner.os == 'macOS' && steps.boost-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/boost
+          key: boost-${{ env.BOOST_VERSION }}-${{ matrix.runner }}-v1
+
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
           pip3 install --break-system-packages ninja
           echo "Boost_ROOT=$HOME/boost" >> "$GITHUB_ENV"
 
-      - name: Set up compiler cache
+      - name: Set up compiler cache (Linux)
+        if: runner.os == 'Linux'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.platform }}-${{ matrix.flavour }}-${{ env.ORE_VERSION }}
           max-size: 2G
-          variant: ${{ runner.os == 'macOS' && 'sccache' || 'ccache' }}
+
+      # ccache-action installs through Homebrew on macOS, which builds from
+      # source on Intel; use the sccache release binary instead.
+      - name: Install sccache (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          name="sccache-${SCCACHE_VERSION}-x86_64-apple-darwin"
+          curl -fsSLO "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/${name}.tar.gz"
+          curl -fsSLO "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/${name}.tar.gz.sha256"
+          echo "$(cut -d" " -f1 < "${name}.tar.gz.sha256")  ${name}.tar.gz" | shasum -a 256 -c
+          mkdir -p "$HOME/bin"
+          tar xzf "${name}.tar.gz" -C "$HOME/bin" --strip-components=1 "${name}/sccache"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "SCCACHE_DIR=$HOME/.sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_CACHE_SIZE=2G" >> "$GITHUB_ENV"
+
+      - name: Restore sccache (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.sccache
+          key: sccache-${{ matrix.platform }}-${{ matrix.flavour }}-${{ env.ORE_VERSION }}-${{ github.run_id }}
+          restore-keys: sccache-${{ matrix.platform }}-${{ matrix.flavour }}-
 
       - name: Configure
         run: |
@@ -126,6 +158,13 @@ jobs:
 
       - name: Build
         run: cmake --build build --target ore
+
+      - name: Save sccache (macOS)
+        if: always() && runner.os == 'macOS'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.sccache
+          key: sccache-${{ matrix.platform }}-${{ matrix.flavour }}-${{ env.ORE_VERSION }}-${{ github.run_id }}
 
       - name: Package and self-test
         run: |
