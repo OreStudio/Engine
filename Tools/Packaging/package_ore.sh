@@ -156,7 +156,9 @@ resolve_macho_dep() {
         @loader_path/*) candidate="${origin_dir}/${dep#@loader_path/}" ;;
         @executable_path/*) candidate="${exe_dir}/${dep#@executable_path/}" ;;
         @rpath/*)
-            for rp in $(macho_rpaths "${original}") /opt/homebrew/lib /usr/local/lib; do
+            # dyld also searches the rpaths of the loading executable, which is
+            # how a library without its own LC_RPATH finds its siblings
+            for rp in $(macho_rpaths "${original}") $(macho_rpaths "${ORE_EXE}") /opt/homebrew/lib /usr/local/lib; do
                 rp="${rp/@loader_path/${origin_dir}}"
                 rp="${rp/@executable_path/${exe_dir}}"
                 if [[ -f "${rp}/${dep#@rpath/}" ]]; then candidate="${rp}/${dep#@rpath/}"; break; fi
