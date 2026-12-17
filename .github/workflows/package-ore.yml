@@ -1,8 +1,8 @@
 name: Package ORE for ORE Studio
 
 # Builds the regular and intraday ORE engines for x64 Linux, macOS and
-# Windows, and the gpu engine (regular source, OpenCL and CUDA on) for x64
-# Linux. Packages each one with Tools/Packaging,
+# Windows, and the gpu and intraday-gpu engines (the same sources with
+# OpenCL and CUDA on) for x64 Linux. Packages each one with Tools/Packaging,
 # self-tests the extracted package against Examples/Academy/TA002_IR_Swap,
 # and publishes everything as one GitHub release of this repository.
 #
@@ -17,8 +17,8 @@ on:
   workflow_dispatch:
     inputs:
       flavours:
-        description: 'Flavours to build, as a JSON list (gpu is Linux only)'
-        default: '["regular", "intraday", "gpu"]'
+        description: 'Flavours to build, as a JSON list (gpu and intraday-gpu are Linux only)'
+        default: '["regular", "intraday", "gpu", "intraday-gpu"]'
 
 env:
   ORE_VERSION: 1.8.18.0
@@ -51,6 +51,8 @@ jobs:
           # no CUDA on macOS
           - platform: x64-osx
             flavour: gpu
+          - platform: x64-osx
+            flavour: intraday-gpu
     steps:
       - name: Check out the packaging tools
         uses: actions/checkout@v7
@@ -60,7 +62,7 @@ jobs:
       - name: Check out the engine source
         uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.flavour == 'intraday' && env.INTRADAY_REF || env.REGULAR_REF }}
+          ref: ${{ startsWith(matrix.flavour, 'intraday') && env.INTRADAY_REF || env.REGULAR_REF }}
           submodules: recursive
           path: engine
 
@@ -75,7 +77,7 @@ jobs:
           echo "CC=clang" >> "$GITHUB_ENV"
 
       - name: Install CUDA and OpenCL (Linux gpu)
-        if: runner.os == 'Linux' && matrix.flavour == 'gpu'
+        if: runner.os == 'Linux' && endsWith(matrix.flavour, 'gpu')
         run: |
           curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
@@ -175,10 +177,10 @@ jobs:
           cmake -S engine -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER_LAUNCHER=${{ runner.os == 'macOS' && 'sccache' || 'ccache' }} \
-            -DQL_HIGH_RESOLUTION_DATE=${{ matrix.flavour == 'intraday' && 'ON' || 'OFF' }} \
-            -DORE_ENABLE_OPENCL=${{ matrix.flavour == 'gpu' && 'ON' || 'OFF' }} \
-            -DORE_ENABLE_CUDA=${{ matrix.flavour == 'gpu' && 'ON' || 'OFF' }} \
-            -DCMAKE_CXX_FLAGS="${{ matrix.flavour == 'gpu' && '-Wno-error=uninitialized-const-reference' || '' }}" \
+            -DQL_HIGH_RESOLUTION_DATE=${{ startsWith(matrix.flavour, 'intraday') && 'ON' || 'OFF' }} \
+            -DORE_ENABLE_OPENCL=${{ endsWith(matrix.flavour, 'gpu') && 'ON' || 'OFF' }} \
+            -DORE_ENABLE_CUDA=${{ endsWith(matrix.flavour, 'gpu') && 'ON' || 'OFF' }} \
+            -DCMAKE_CXX_FLAGS="${{ endsWith(matrix.flavour, 'gpu') && '-Wno-error=uninitialized-const-reference' || '' }}" \
             -DORE_BUILD_APP=ON \
             -DORE_BUILD_TESTS=OFF \
             -DORE_BUILD_EXAMPLES=OFF \
@@ -214,7 +216,8 @@ jobs:
 
   windows:
     name: x64-windows ${{ matrix.flavour }}
-    if: contains(inputs.flavours, 'regular') || contains(inputs.flavours, 'intraday')
+    # contains() on the parsed list matches whole names, so intraday-gpu alone does not start it
+    if: contains(fromJSON(inputs.flavours), 'regular') || contains(fromJSON(inputs.flavours), 'intraday')
     runs-on: windows-2022
     timeout-minutes: 350
     strategy:
@@ -223,6 +226,7 @@ jobs:
         flavour: ${{ fromJSON(inputs.flavours) }}
         exclude:
           - flavour: gpu
+          - flavour: intraday-gpu
     env:
       VCPKG_COMMIT: 2f8bf7a5bad48aaef99d80b221fca712f016ab8f
       VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}\vcpkg-cache,readwrite'
