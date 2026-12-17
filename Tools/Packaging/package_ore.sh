@@ -123,7 +123,9 @@ chmod u+w,+x "${PKG_DIR}/${PKG_NAME}"
 
 bundle_linux() {
     # ldd prints the transitive closure already.
-    local exclude='^(linux-vdso\.so|ld-linux|libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so)'
+    # libcuda and libOpenCL belong to the host's GPU driver: a bundled copy
+    # would not match the driver, and an OpenCL loader must see the host ICDs
+    local exclude='^(linux-vdso\.so|ld-linux|libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so|libcuda\.so|libOpenCL\.so)'
     local missing libname libpath
     missing="$(ldd "${ORE_EXE}" | grep "not found" || true)"
     [[ -z "${missing}" ]] || fail "unresolved dependencies in the build environment:"$'\n'"${missing}"
@@ -135,6 +137,19 @@ bundle_linux() {
         cp -L "${libpath}" "${PKG_DIR}/lib/${libname}"
         chmod u+w "${PKG_DIR}/lib/${libname}"
     done < <(ldd "${ORE_EXE}")
+    # libnvrtc dlopens its builtins library, so ldd does not list it
+    local nvrtc builtins soname
+    nvrtc="$(ldd "${ORE_EXE}" | awk '$1 ~ /^libnvrtc\.so/ {print $3}')"
+    if [[ -n "${nvrtc}" ]]; then
+        for builtins in "$(dirname "$(readlink -f "${nvrtc}")")"/libnvrtc-builtins.so.*; do
+            [[ -f "${builtins}" && ! -L "${builtins}" ]] || continue
+            # stored under its soname, the name libnvrtc asks for
+            soname="$(patchelf --print-soname "${builtins}")"
+            echo "  bundling ${soname} <- ${builtins} (dlopened by libnvrtc)"
+            cp "${builtins}" "${PKG_DIR}/lib/${soname}"
+            chmod u+w "${PKG_DIR}/lib/${soname}"
+        done
+    fi
     patchelf --set-rpath '$ORIGIN/lib' "${PKG_DIR}/${PKG_NAME}"
     for lib in "${PKG_DIR}"/lib/*; do
         [[ -e "${lib}" ]] && patchelf --set-rpath '$ORIGIN' "${lib}"
@@ -323,6 +338,8 @@ record = {
     "engine_describe": "${ORE_DESCRIBE}",
     "engine_commit_date": "${ORE_COMMIT_DATE}",
     "ql_high_resolution_date": "$(cache_value QL_HIGH_RESOLUTION_DATE)".upper() in ("ON", "TRUE", "1", "YES"),
+    "opencl": "$(cache_value ORE_ENABLE_OPENCL)".upper() in ("ON", "TRUE", "1", "YES"),
+    "cuda": "$(cache_value ORE_ENABLE_CUDA)".upper() in ("ON", "TRUE", "1", "YES"),
     "build_type": "$(cache_value CMAKE_BUILD_TYPE)",
     "compiler": "${COMPILER_VERSION}" or "${COMPILER}",
     "boost_version": "$(cache_value Boost_DIR | sed -n 's/.*Boost-\([0-9.]*\)$/\1/p')",

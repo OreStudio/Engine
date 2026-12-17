@@ -10,6 +10,8 @@
 #                                            the release at <regular-ref>
 #   ore-<version>-intraday.release-note.txt  the same, followed by the commits
 #                                            the intraday ref adds on top
+#   ore-<version>-gpu.release-note.txt       the regular note, for the build
+#                                            with OpenCL and CUDA on
 #   release-notes.md                         both, for the GitHub release body
 #
 # The .release-note.txt files are what goes into ORE Studio's
@@ -32,6 +34,7 @@ intraday_commits="$(git -C "${ENGINE}" log --reverse --no-merges --format='- %s'
 
 regular_note="${OUT_DIR}/ore-${VERSION}.release-note.txt"
 intraday_note="${OUT_DIR}/ore-${VERSION}-intraday.release-note.txt"
+gpu_note="${OUT_DIR}/ore-${VERSION}-gpu.release-note.txt"
 
 {
     echo "ORE ${VERSION}: upstream OpenSourceRisk/Engine ${REGULAR_REF} ($(git -C "${ENGINE}" rev-parse --short "${REGULAR_REF}^{commit}"))."
@@ -52,12 +55,23 @@ intraday_note="${OUT_DIR}/ore-${VERSION}-intraday.release-note.txt"
 } > "${intraday_note}"
 
 {
+    echo "ORE ${VERSION}-gpu: upstream ${REGULAR_REF} ($(git -C "${ENGINE}" rev-parse --short "${REGULAR_REF}^{commit}")),"
+    echo "built with ORE_ENABLE_OPENCL=ON and ORE_ENABLE_CUDA=ON (x64 Linux only)."
+    echo "Scripted trades with UseCG and UseExternalComputeDevice can run on an OpenCL"
+    echo "or CUDA device. Needs the NVIDIA driver on the host: libcuda and the OpenCL"
+    echo "ICD loader are not bundled. Otherwise the same as the regular engine."
+    echo ""
+    echo "${news}"
+} > "${gpu_note}"
+
+{
     echo "ORE engine packages for the ORE Studio compute grid."
     echo ""
     echo "| Flavour | Engine source | Packages |"
     echo "|---|---|---|"
     echo "| regular | \`${REGULAR_REF}\` | \`ore-${VERSION}-<platform>.tar.gz\` |"
     echo "| intraday | \`${INTRADAY_REF}\` | \`ore-${VERSION}-intraday-<platform>.tar.gz\` |"
+    echo "| gpu (x64-linux) | \`${REGULAR_REF}\`, OpenCL and CUDA on | \`ore-${VERSION}-gpu-x64-linux.tar.gz\` |"
     echo ""
     echo "Each package comes with a \`.provenance.json\` (commit, compiler, Boost, file hashes) and a"
     echo "\`.diff-report.txt\` (self-test against Examples/Academy/TA002_IR_Swap). Checksums are in \`SHA256SUMS\`."
@@ -73,4 +87,4 @@ intraday_note="${OUT_DIR}/ore-${VERSION}-intraday.release-note.txt"
     echo '```'
 } > "${OUT_DIR}/release-notes.md"
 
-echo "Wrote ${regular_note}, ${intraday_note} and ${OUT_DIR}/release-notes.md"
+echo "Wrote ${regular_note}, ${intraday_note}, ${gpu_note} and ${OUT_DIR}/release-notes.md"

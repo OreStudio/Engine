@@ -1,7 +1,8 @@
 name: Package ORE for ORE Studio
 
 # Builds the regular and intraday ORE engines for x64 Linux, macOS and
-# Windows, packages each one with Tools/Packaging,
+# Windows, and the gpu engine (regular source, OpenCL and CUDA on) for x64
+# Linux. Packages each one with Tools/Packaging,
 # self-tests the extracted package against Examples/Academy/TA002_IR_Swap,
 # and publishes everything as one GitHub release of this repository.
 #
@@ -14,6 +15,10 @@ name: Package ORE for ORE Studio
 
 on:
   workflow_dispatch:
+    inputs:
+      flavours:
+        description: 'Flavours to build, as a JSON list (gpu is Linux only)'
+        default: '["regular", "intraday", "gpu"]'
 
 env:
   ORE_VERSION: 1.8.18.0
@@ -21,6 +26,8 @@ env:
   INTRADAY_REF: v1.8.18.0-intraday
   BOOST_VERSION: 1.86.0
   SCCACHE_VERSION: v0.21.0
+  # CUDA toolkit for the gpu flavour; the driver on a GPU node must support it
+  CUDA_PKG_VERSION: 13-5
 
 permissions:
   contents: read
@@ -34,12 +41,16 @@ jobs:
       fail-fast: false
       matrix:
         platform: [x64-linux, x64-osx]
-        flavour: [regular, intraday]
+        flavour: ${{ fromJSON(inputs.flavours) }}
         include:
           - platform: x64-linux
             runner: ubuntu-24.04
           - platform: x64-osx
             runner: macos-15-intel
+        exclude:
+          # no CUDA on macOS
+          - platform: x64-osx
+            flavour: gpu
     steps:
       - name: Check out the packaging tools
         uses: actions/checkout@v7
@@ -62,6 +73,24 @@ jobs:
           sudo apt-get install -y clang ninja-build patchelf libboost-all-dev zlib1g-dev
           echo "CXX=clang++" >> "$GITHUB_ENV"
           echo "CC=clang" >> "$GITHUB_ENV"
+
+      - name: Install CUDA and OpenCL (Linux gpu)
+        if: runner.os == 'Linux' && matrix.flavour == 'gpu'
+        run: |
+          curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          v="$CUDA_PKG_VERSION"
+          sudo apt-get install -y opencl-headers ocl-icd-opencl-dev \
+            cuda-nvcc-$v cuda-cudart-dev-$v cuda-nvrtc-dev-$v cuda-driver-dev-$v libcurand-dev-$v libcusolver-dev-$v
+          # The runner has no NVIDIA driver. Let the build and the self-test
+          # load the toolkit's libcuda stub; the packaging script never
+          # bundles libcuda, so a GPU node uses its own driver.
+          stubs=/usr/local/cuda-${v/-/.}/lib64/stubs
+          sudo ln -sf libcuda.so "$stubs/libcuda.so.1"
+          echo "$stubs" | sudo tee /etc/ld.so.conf.d/zz-cuda-stubs.conf
+          sudo ldconfig
+          echo "CUDAToolkit_ROOT=/usr/local/cuda-${v/-/.}" >> "$GITHUB_ENV"
 
       # Homebrew has no bottles for Intel macOS, so brew would build Boost
       # and its whole dependency tree from source. Build only the Boost
@@ -147,6 +176,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER_LAUNCHER=${{ runner.os == 'macOS' && 'sccache' || 'ccache' }} \
             -DQL_HIGH_RESOLUTION_DATE=${{ matrix.flavour == 'intraday' && 'ON' || 'OFF' }} \
+            -DORE_ENABLE_OPENCL=${{ matrix.flavour == 'gpu' && 'ON' || 'OFF' }} \
+            -DORE_ENABLE_CUDA=${{ matrix.flavour == 'gpu' && 'ON' || 'OFF' }} \
             -DORE_BUILD_APP=ON \
             -DORE_BUILD_TESTS=OFF \
             -DORE_BUILD_EXAMPLES=OFF \
@@ -171,7 +202,7 @@ jobs:
       - name: Package and self-test
         run: |
           version="$ORE_VERSION"
-          [[ "${{ matrix.flavour }}" == intraday ]] && version="$ORE_VERSION-intraday"
+          [[ "${{ matrix.flavour }}" != regular ]] && version="$ORE_VERSION-${{ matrix.flavour }}"
           packaging/Tools/Packaging/package_ore.sh build --version "$version" --out-dir out
 
       - uses: actions/upload-artifact@v7
@@ -182,12 +213,15 @@ jobs:
 
   windows:
     name: x64-windows ${{ matrix.flavour }}
+    if: contains(inputs.flavours, 'regular') || contains(inputs.flavours, 'intraday')
     runs-on: windows-2022
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        flavour: [regular, intraday]
+        flavour: ${{ fromJSON(inputs.flavours) }}
+        exclude:
+          - flavour: gpu
     env:
       VCPKG_COMMIT: 2f8bf7a5bad48aaef99d80b221fca712f016ab8f
       VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}\vcpkg-cache,readwrite'
@@ -252,6 +286,8 @@ jobs:
   release:
     name: Publish the release
     needs: [unix, windows]
+    # the windows job is skipped when only gpu is built
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -286,8 +322,23 @@ jobs:
           tag="ore-packages-$ORE_VERSION"
           assets=(out/*.tar.gz out/*.provenance.json out/*.diff-report.txt out/*.release-note.txt out/SHA256SUMS)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Published packages are never replaced: ORE Studio pins their
+            # checksums, and a rebuild does not reproduce them byte for byte.
+            # Add only the files the release lacks, and merge SHA256SUMS.
+            existing="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -O old-sums
+            new=()
+            for f in "${assets[@]}"; do
+              [[ "$(basename "$f")" == SHA256SUMS ]] && continue
+              grep -qxF "$(basename "$f")" <<<"$existing" || new+=("$f")
+            done
+            [[ ${#new[@]} -gt 0 ]] || { echo "nothing new to publish"; exit 0; }
+            printf '%s\n' "${new[@]}"
+            (cat old-sums; for f in "${new[@]}"; do [[ "$f" == *.tar.gz ]] && grep -F "  $(basename "$f")" out/SHA256SUMS; done) \
+              | sort -k2 -u > out/SHA256SUMS
+            cat out/SHA256SUMS
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file out/release-notes.md
-            gh release upload "$tag" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$tag" "${new[@]}" out/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "ORE $ORE_VERSION packages" --notes-file out/release-notes.md
