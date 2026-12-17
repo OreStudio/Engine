@@ -178,6 +178,7 @@ jobs:
             -DQL_HIGH_RESOLUTION_DATE=${{ matrix.flavour == 'intraday' && 'ON' || 'OFF' }} \
             -DORE_ENABLE_OPENCL=${{ matrix.flavour == 'gpu' && 'ON' || 'OFF' }} \
             -DORE_ENABLE_CUDA=${{ matrix.flavour == 'gpu' && 'ON' || 'OFF' }} \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flavour == 'gpu' && '-Wno-error=uninitialized-const-reference' || '' }}" \
             -DORE_BUILD_APP=ON \
             -DORE_BUILD_TESTS=OFF \
             -DORE_BUILD_EXAMPLES=OFF \
