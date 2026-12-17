@@ -35,18 +35,15 @@ permissions:
 jobs:
   unix:
     name: ${{ matrix.platform }} ${{ matrix.flavour }}
-    runs-on: ${{ matrix.runner }}
+    # not a matrix include: an include whose platform matches no remaining
+    # combination adds a job of its own, e.g. x64-osx when only gpu is built
+    runs-on: ${{ matrix.platform == 'x64-osx' && 'macos-15-intel' || 'ubuntu-24.04' }}
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         platform: [x64-linux, x64-osx]
         flavour: ${{ fromJSON(inputs.flavours) }}
-        include:
-          - platform: x64-linux
-            runner: ubuntu-24.04
-          - platform: x64-osx
-            runner: macos-15-intel
         exclude:
           # no CUDA on macOS
           - platform: x64-osx
@@ -84,7 +81,8 @@ jobs:
           sudo apt-get update
           v="$CUDA_PKG_VERSION"
           sudo apt-get install -y opencl-headers ocl-icd-opencl-dev \
-            cuda-nvcc-$v cuda-cudart-dev-$v cuda-nvrtc-dev-$v cuda-driver-dev-$v libcurand-dev-$v libcusolver-dev-$v
+            cuda-nvcc-$v cuda-cudart-dev-$v cuda-nvrtc-dev-$v cuda-driver-dev-$v libcurand-dev-$v libcusolver-dev-$v \
+            libcublas-dev-$v libcusparse-dev-$v libnvjitlink-dev-$v
           # The runner has no NVIDIA driver. Let the build and the self-test
           # load the toolkit's libcuda stub; the packaging script never
           # bundles libcuda, so a GPU node uses its own driver.
@@ -107,7 +105,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/boost
-          key: boost-${{ env.BOOST_VERSION }}-${{ matrix.runner }}-v1
+          key: boost-${{ env.BOOST_VERSION }}-macos-15-intel-v1
 
       - name: Build Boost (macOS)
         if: runner.os == 'macOS' && steps.boost-cache.outputs.cache-hit != 'true'
@@ -138,7 +136,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/boost
-          key: boost-${{ env.BOOST_VERSION }}-${{ matrix.runner }}-v1
+          key: boost-${{ env.BOOST_VERSION }}-macos-15-intel-v1
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
