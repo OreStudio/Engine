@@ -93,6 +93,10 @@ jobs:
           echo "$stubs" | sudo tee /etc/ld.so.conf.d/zz-cuda-stubs.conf
           sudo ldconfig
           echo "CUDAToolkit_ROOT=/usr/local/cuda-${v/-/.}" >> "$GITHUB_ENV"
+          # Upstream builds the CUDA code with GCC only: clang rejects
+          # cudaenvironment.cpp under ORE's -Werror=uninitialized
+          echo "CXX=g++" >> "$GITHUB_ENV"
+          echo "CC=gcc" >> "$GITHUB_ENV"
 
       # Homebrew has no bottles for Intel macOS, so brew would build Boost
       # and its whole dependency tree from source. Build only the Boost
@@ -180,7 +184,6 @@ jobs:
             -DQL_HIGH_RESOLUTION_DATE=${{ startsWith(matrix.flavour, 'intraday') && 'ON' || 'OFF' }} \
             -DORE_ENABLE_OPENCL=${{ endsWith(matrix.flavour, 'gpu') && 'ON' || 'OFF' }} \
             -DORE_ENABLE_CUDA=${{ endsWith(matrix.flavour, 'gpu') && 'ON' || 'OFF' }} \
-            -DCMAKE_CXX_FLAGS="${{ endsWith(matrix.flavour, 'gpu') && '-Wno-error=uninitialized-const-reference' || '' }}" \
             -DORE_BUILD_APP=ON \
             -DORE_BUILD_TESTS=OFF \
             -DORE_BUILD_EXAMPLES=OFF \
