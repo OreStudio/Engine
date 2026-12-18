@@ -40,7 +40,8 @@ gpu_note="${OUT_DIR}/ore-${VERSION}-gpu.release-note.txt"
 intraday_gpu_note="${OUT_DIR}/ore-${VERSION}-intraday-gpu.release-note.txt"
 gpu_text="Scripted trades with UseCG and UseExternalComputeDevice can run on an OpenCL
 or CUDA device. Needs the NVIDIA driver on the host: libcuda and the OpenCL
-ICD loader are not bundled."
+ICD loader are not bundled. Known issue: the CUDA device returned wrong NPVs,
+with no error, in our acceptance test; use the OpenCL device."
 
 {
     echo "ORE ${VERSION}: upstream OpenSourceRisk/Engine ${REGULAR_REF} ($(git -C "${ENGINE}" rev-parse --short "${REGULAR_REF}^{commit}"))."
